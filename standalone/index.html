@@ -1,0 +1,1038 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>数据资料管理台账系统 - 单机版（IndexedDB 纯前端）</title>
+<link rel="stylesheet" href="/vendor/element.css" />
+<style>
+  html,body,#app{height:100%;margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;background:#f0f2f5;color:#303133;}
+  .layout{display:flex;height:100vh;}
+  .sidebar{width:220px;background:#1f2d3d;color:#fff;flex-shrink:0;display:flex;flex-direction:column;}
+  .brand{padding:18px 16px;font-size:16px;font-weight:600;border-bottom:1px solid rgba(255,255,255,.08);}
+  .menu{padding:10px 0;}
+  .menu-item{display:flex;align-items:center;gap:10px;padding:10px 18px;cursor:pointer;color:#c0c4cc;user-select:none;}
+  .menu-item:hover{background:rgba(255,255,255,.06);color:#fff;}
+  .menu-item.active{background:#409eff;color:#fff;}
+  .menu-item .ic{font-size:18px;}
+  .main{flex:1;overflow:auto;}
+  .topbar{display:flex;align-items:center;justify-content:space-between;padding:14px 24px;background:#fff;border-bottom:1px solid #ebeef5;}
+  .crumbs{color:#606266;font-size:14px;}
+  .userinfo{display:flex;align-items:center;gap:10px;}
+  .page{padding:20px 24px;}
+  .page-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;}
+  .page-header h2{margin:0;font-size:20px;}
+  .toolbar{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;}
+  .toolbar-left,.toolbar-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+  .cat-card{min-height:320px;}
+  .file-name-cell{line-height:1.5;}
+  .file-name{font-weight:500;}
+  .file-path{color:#909399;font-size:12px;margin-top:4px;}
+  .migrate-wrap{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
+  .mono-gray{color:#909399;font-size:12px;}
+  .pad-box{padding:14px;background:#fafafa;border:1px solid #ebeef5;border-radius:6px;}
+  .stub{display:flex;align-items:center;justify-content:center;height:60vh;color:#909399;font-size:15px;}
+  .login-wrap{width:100%;height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#667eea 0%,#764ba2 100%);}
+  .login-card{width:420px;background:#fff;border-radius:10px;padding:32px 32px 24px;box-shadow:0 10px 40px rgba(0,0,0,.15);}
+  .login-card h2{margin:0 0 18px 0;text-align:center;color:#303133;}
+  .count-badge{color:#67c23a;}
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script src="/vendor/vue.js"></script>
+<script src="/vendor/element.js"></script>
+<script src="/vendor/icons.js"></script>
+<script>
+/* =========================
+   1. IndexedDB 层：DataMgmtDB v1
+   ========================= */
+const DB_NAME = 'DataMgmtDB';
+const DB_VER = 1;
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VER);
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains('categories')) {
+        const s1 = db.createObjectStore('categories', { keyPath: 'id', autoIncrement: true });
+        s1.createIndex('name', 'name', { unique: false });
+      }
+      if (!db.objectStoreNames.contains('files')) {
+        const s2 = db.createObjectStore('files', { keyPath: 'id', autoIncrement: true });
+        s2.createIndex('category_id', 'category_id', { unique: false });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+function tx(db, store, mode) { return db.transaction(store, mode).objectStore(store); }
+function dbGetAll(storeName) {
+  return openDB().then(db => new Promise((res, rej) => {
+    const r = tx(db, storeName, 'readonly').getAll();
+    r.onsuccess = () => res(r.result || []);
+    r.onerror = () => rej(r.error);
+  }));
+}
+function dbAdd(storeName, obj) {
+  return openDB().then(db => new Promise((res, rej) => {
+    const r = tx(db, storeName, 'readwrite').add(obj);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  }));
+}
+function dbPut(storeName, obj) {
+  return openDB().then(db => new Promise((res, rej) => {
+    const r = tx(db, storeName, 'readwrite').put(obj);
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  }));
+}
+function dbDelete(storeName, id) {
+  return openDB().then(db => new Promise((res, rej) => {
+    const r = tx(db, storeName, 'readwrite').delete(id);
+    r.onsuccess = () => res(true);
+    r.onerror = () => rej(r.error);
+  }));
+}
+/* =========================
+   2. 工具函数
+   ========================= */
+function b64toBlob(b64) {
+  if (!b64 || typeof b64 !== 'string') return null;
+  try {
+    const i = b64.indexOf(',');
+    const base64 = i >= 0 ? b64.slice(i + 1) : b64;
+    const mimeMatch = /data:(.*?);base64,/.exec(b64);
+    const mime = (mimeMatch && mimeMatch[1]) || 'application/octet-stream';
+    const byteStr = atob(base64);
+    const len = byteStr.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = byteStr.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  } catch (e) { return null; }
+}
+function fileToBase64(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(r.result);
+    r.onerror = () => rej(r.error);
+    r.readAsDataURL(file);
+  });
+}
+function formatSize(b) {
+  if (b == null || isNaN(b)) return '-';
+  if (b < 1024) return b + ' B';
+  if (b < 1024*1024) return (b/1024).toFixed(2) + ' KB';
+  if (b < 1024*1024*1024) return (b/1024/1024).toFixed(2) + ' MB';
+  return (b/1024/1024/1024).toFixed(2) + ' GB';
+}
+function nowIso() { return new Date().toISOString().replace('T',' ').slice(0,19); }
+const MAX_UPLOAD_MB = 10;
+const MAX_FOLDER_TOTAL_MB = 500;
+const BIG_FILE_MB = 10;
+const BIG_FOLDER_MB = 200;
+const MBV = 1024*1024;
+const ICONS = ElementPlusIconsVue;
+
+/* =========================
+   3. Vue 应用主入口
+   ========================= */
+const { createApp, ref, computed, onMounted, watch, reactive, nextTick } = Vue;
+
+const rootDef = {
+  setup() {
+    const logged = ref(false);
+    const username = ref('admin');
+    const route = ref('files');
+    const loginForm = reactive({ username:'admin', password:'admin123' });
+    const pageTitleMap = { home:'首页',files:'文件资料管理',ledger:'台账记录管理',users:'用户权限管理',logs:'操作日志' };
+    const crumbs = computed(() => '首页 / ' + (pageTitleMap[route.value] || ''));
+    Vue.provide('logged', logged);
+    Vue.provide('username', username);
+    Vue.provide('route', route);
+    Vue.provide('crumbs', crumbs);
+    Vue.provide('pageTitleMap', pageTitleMap);
+    const pageName = computed(() => ({ home:'HomePage', files:'FilesPage', ledger:'LedgerPage', users:'UsersPage', logs:'LogsPage' })[route.value] || 'HomePage');
+    const doLogin = () => {
+      if (loginForm.username === 'admin' && loginForm.password === 'admin123') { logged.value = true; username.value = 'admin'; }
+      else if (loginForm.username && loginForm.password) { logged.value = true; username.value = loginForm.username; }
+      else ElementPlus.ElMessage.error('账号或密码不正确');
+    };
+    const doLogout = () => { logged.value = false; };
+    return { logged, username, route, crumbs, pageTitleMap, loginForm, doLogin, doLogout, pageName };
+  },
+  template: `
+  <div v-if="!logged">
+    <div class="login-wrap">
+      <div class="login-card">
+        <h2>资料管理系统 · 单机版</h2>
+        <el-form label-position="top" @submit.prevent="doLogin">
+          <el-form-item label="用户名"><el-input v-model="loginForm.username" /></el-form-item>
+          <el-form-item label="密码"><el-input v-model="loginForm.password" type="password" show-password @keyup.enter="doLogin" /></el-form-item>
+          <el-button type="primary" style="width:100%" @click="doLogin">登 录</el-button>
+          <div style="margin-top:14px;color:#909399;font-size:12px;text-align:center;">默认账号 admin / admin123（数据保存在本机浏览器 IndexedDB 内）</div>
+        </el-form>
+      </div>
+    </div>
+  </div>
+  <div v-else class="layout">
+    <div class="sidebar">
+      <div class="brand">📚 资料管理系统</div>
+      <div class="menu">
+        <div class="menu-item" :class="{active: route==='home'}" @click="route='home'"><el-icon class="ic"><HomeFilled /></el-icon><span>首页</span></div>
+        <div class="menu-item" :class="{active: route==='files'}" @click="route='files'"><el-icon class="ic"><Folder /></el-icon><span>文件资料管理</span></div>
+        <div class="menu-item" :class="{active: route==='ledger'}" @click="route='ledger'"><el-icon class="ic"><Notebook /></el-icon><span>台账记录管理</span></div>
+        <div class="menu-item" :class="{active: route==='users'}" @click="route='users'"><el-icon class="ic"><UserFilled /></el-icon><span>用户权限管理</span></div>
+        <div class="menu-item" :class="{active: route==='logs'}" @click="route='logs'"><el-icon class="ic"><Tickets /></el-icon><span>操作日志</span></div>
+      </div>
+    </div>
+    <div class="main">
+      <div class="topbar">
+        <div class="crumbs">{{ crumbs }}</div>
+        <div class="userinfo">
+          <el-tag type="info" effect="plain">单机版（IndexedDB）</el-tag>
+          <el-avatar style="background:#409eff;">{{ (username||'U').charAt(0).toUpperCase() }}</el-avatar>
+          <el-dropdown>
+            <span style="cursor:pointer">{{ username }} <el-icon><ArrowDown /></el-icon></span>
+            <template #dropdown>
+              <el-dropdown-menu><el-dropdown-item divided @click="doLogout">退出登录</el-dropdown-item></el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
+      </div>
+      <component :is="pageName" :key="route" />
+    </div>
+  </div>`
+};
+
+const app = createApp(rootDef);
+app.use(ElementPlus);
+
+for (const [k, v] of Object.entries(ICONS)) app.component(k, v);
+for (const [k, v] of Object.entries(ElementPlusIconsVue)) app.component(k, v);
+
+/* =========================
+   4. 登录页
+   ========================= */
+app.component('LoginPage', {
+  props: { modelValue: Object },
+  emits: ['update:modelValue', 'submit'],
+  template: `
+  <div class="login-wrap">
+    <div class="login-card">
+      <h2>资料管理系统 · 单机版</h2>
+      <el-form :model="form" label-position="top" @submit.prevent="$emit('submit')">
+        <el-form-item label="用户名"><el-input v-model="form.username" placeholder="admin" /></el-form-item>
+        <el-form-item label="密码"><el-input v-model="form.password" type="password" placeholder="admin123" show-password @keyup.enter="$emit('submit')" /></el-form-item>
+        <el-button type="primary" style="width:100%" @click="$emit('submit')">登 录</el-button>
+        <div style="margin-top:14px;color:#909399;font-size:12px;text-align:center;">
+          默认账号 admin / admin123（数据保存在本机浏览器 IndexedDB 内）
+        </div>
+      </el-form>
+    </div>
+  </div>`,
+  setup(props, { emit }) {
+    const form = Vue.reactive({ username: props.modelValue?.username || 'admin', password: props.modelValue?.password || 'admin123' });
+    return { form };
+  }
+});
+
+/* =========================
+   5. 文件资料管理页（核心 + 迁移按钮）
+   ========================= */
+app.component('FilesPage', {
+  template: `
+  <div class="page">
+    <div class="page-header">
+      <h2>文件资料管理</h2>
+      <div class="migrate-wrap">
+        <div v-if="migrateReport" class="mono-gray" style="max-width:520px;">
+          上次迁移结果：
+          <span style="color:#67C23A">成功 {{ migrateReport.ok }}</span> ·
+          <span v-if="migrateReport.skippedBig" style="color:#E6A23C">跳过大文件(建议手动重传) {{ migrateReport.skippedBig }}</span> ·
+          <span v-if="migrateReport.fail" style="color:#F56C6C">失败 {{ migrateReport.fail }}</span>
+          · 用时 {{ migrateReport.cost }}s
+        </div>
+        <el-progress v-if="migrating" :percentage="migratePct" :status="migratePct===100?'success':'active'" style="width:280px;"></el-progress>
+        <el-button type="primary" plain :loading="exportingDB" size="default" @click="exportDB">
+          <el-icon><Download /></el-icon> 💾 导出 IndexedDB JSON(后台迁移)
+        </el-button>
+        <el-button type="success" :loading="migrating" size="default" @click="startMigrate">
+          <el-icon><UploadFilled /></el-icon> 一键迁移到全栈系统 (localhost:5173)
+        </el-button>
+      </div>
+    </div>
+
+    <el-row :gutter="20">
+      <el-col :span="5">
+        <el-card class="cat-card" shadow="never">
+          <template #header>
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <span>文件分类</span>
+              <el-button type="primary" link @click="openCatDialog()">
+                <el-icon><Plus /></el-icon>新增
+              </el-button>
+            </div>
+          </template>
+          <div v-for="c in allCatsList" :key="'g'+(c.id==='all'?'all':c.id)"
+            :style="{cursor:'pointer',padding:'8px 10px',borderRadius:'6px',display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'6px',background: String(currentCatId)===(c.id==='all'?'all':String(c.id)) ? '#ecf5ff': '#fff'}"
+            @click="currentCatId = (c.id==='all' ? 'all' : c.id); page=1;">
+            <span :style="{fontWeight:500}">{{ c.label }}</span>
+            <el-tag size="small" effect="plain" round>{{ c.count }}</el-tag>
+          </div>
+        </el-card>
+      </el-col>
+      <el-col :span="19">
+        <el-card shadow="never">
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <el-input v-model="kw" placeholder="搜索名称/描述/标签/内容/文件夹内路径" style="width:380px;" clearable @keyup.enter="page=1;">
+                <template #prefix><el-icon><Search /></el-icon></template>
+              </el-input>
+              <el-button @click="page=1;"><el-icon><Search /></el-icon>查询</el-button>
+              <el-button type="danger" :disabled="!selectedIds.length" @click="batchDel">
+                <el-icon><Delete /></el-icon>批量删除 ({{ selectedIds.length }})
+              </el-button>
+            </div>
+            <div class="toolbar-right">
+              <el-button type="success" @click="openTextDialog()"><el-icon><EditPen /></el-icon>新建文字记录</el-button>
+              <el-upload multiple :auto-upload="false" :on-change="handleFileSelect" :show-file-list="false" :before-upload="()=>false">
+                <el-button type="primary"><el-icon><UploadFilled /></el-icon>上传文件</el-button>
+              </el-upload>
+              <el-button type="warning" @click="triggerFolderInput"><el-icon><FolderAdd /></el-icon>上传文件夹</el-button>
+              <input ref="folderRef" type="file" webkitdirectory directory multiple style="display:none" @change="handleFolderSelect" />
+            </div>
+          </div>
+
+          <el-table :data="pagedRows" v-loading="loading" stripe style="margin-top:14px" @selection-change="onSel">
+            <el-table-column type="selection" width="52" align="center" />
+            <el-table-column label="类型" width="70" align="center">
+              <template #default="{row}">
+                <el-tooltip :content="row.is_folder?'文件夹包':(row.is_text?'文字记录':'文件')">
+                  <el-icon :size="22" :color="getIconColor(row)"><component :is="getIcon(row)" /></el-icon>
+                </el-tooltip>
+              </template>
+            </el-table-column>
+            <el-table-column label="名称/标题" min-width="380">
+              <template #default="{row}">
+                <div class="file-name-cell">
+                  <span class="file-name" :title="row.description || row.original_name">
+                    <el-tag v-if="row.is_text" size="small" type="primary" effect="plain" style="margin-right:6px;">文字</el-tag>
+                    <el-tag v-if="row.is_folder" size="small" type="warning" effect="dark" style="margin-right:6px;">📦 {{ row.folder_file_count || 0 }} 个文件</el-tag>
+                    {{ row.original_name }}
+                  </span>
+                  <div v-if="row.is_folder" class="file-path"><el-icon style="vertical-align:middle"><Folder /></el-icon> <span>{{ row.description || '文件夹包' }}</span></div>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="分类" width="160">
+              <template #default="{row}">{{ catName(row.category_id) }}</template>
+            </el-table-column>
+            <el-table-column label="大小" width="130" align="right">
+              <template #default="{row}">{{ formatSize(row.file_size) }}</template>
+            </el-table-column>
+            <el-table-column label="创建时间" width="170" prop="created_at" />
+            <el-table-column label="操作" width="320" fixed="right">
+              <template #default="{row}">
+                <el-button v-if="row.is_text" type="primary" link @click="viewText(row)">查看</el-button>
+                <el-button v-if="row.is_folder" type="warning" link @click="viewFolder(row)">浏览</el-button>
+                <el-button v-if="!row.is_text && !row.is_folder && row.file_path" type="success" link @click="downloadRow(row)">下载</el-button>
+                <el-button v-if="!row.is_text && !row.is_folder && canPreview(row)" type="success" link @click="previewRow(row)">预览</el-button>
+                <el-button type="primary" link @click="editRow(row)">编辑</el-button>
+                <el-button type="danger" link @click="delRow(row)">删除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <div style="margin-top:16px;text-align:right">
+            <el-pagination background layout="total, sizes, prev, pager, next, jumper"
+              :current-page="page" :page-size="pageSize" :page-sizes="[10,20,50,100]" :total="filteredRows.length"
+              @current-change="p=>page=p" @size-change="s=>{pageSize=s;page=1}" />
+          </div>
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <!-- 新建文字 / 编辑 -->
+    <el-dialog v-model="textDialog" :title="textMode==='create'?'新建文字记录':'编辑文字记录'" width="620px" destroy-on-close>
+      <el-form label-width="80px">
+        <el-form-item label="标题"><el-input v-model="textForm.original_name" maxlength="120" /></el-form-item>
+        <el-form-item label="分类">
+          <el-select v-model="textForm.category_id" placeholder="请选择分类" style="width:100%">
+            <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="标签"><el-input v-model="textForm.tags" placeholder="逗号分隔，可选" maxlength="120" /></el-form-item>
+        <el-form-item label="描述"><el-input v-model="textForm.description" type="textarea" :rows="2" maxlength="200" /></el-form-item>
+        <el-form-item label="内容"><el-input v-model="textForm.content" type="textarea" :rows="12" maxlength="50000" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="textDialog=false">取消</el-button>
+        <el-button type="primary" @click="submitText">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 查看文字 -->
+    <el-dialog v-model="viewTextDlg" title="查看文字记录" width="720px">
+      <div style="margin-bottom:12px;color:#909399;">分类：{{ catName(viewing.category_id) }} · 标签：{{ viewing.tags || '无' }}</div>
+      <div class="pad-box" style="white-space:pre-wrap;">{{ viewing.content || '' }}</div>
+      <template #footer><el-button type="primary" @click="viewTextDlg=false">关 闭</el-button></template>
+    </el-dialog>
+
+    <!-- 浏览文件夹 -->
+    <el-dialog v-model="viewFolderDlg" :title="'浏览文件夹：' + (viewing?.original_name||'')" width="760px">
+      <el-table :data="folderRows" size="small" stripe>
+        <el-table-column label="路径" min-width="320">
+          <template #default="{row}">{{ row.relative_path || row.name }}</template>
+        </el-table-column>
+        <el-table-column label="大小" width="130" align="right"><template #default="{row}">{{ formatSize(row.size) }}</template></el-table-column>
+        <el-table-column label="预览/下载" width="200" align="center">
+          <template #default="{row}">
+            <el-button v-if="row.blobUrl" type="success" link @click="()=>window.open(row.blobUrl,'_blank')">下载</el-button>
+            <span v-else style="color:#E6A23C">仅元信息(建议手动重传)</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
+
+    <!-- 预览 -->
+    <el-dialog v-model="previewDlg" :title="previewName" width="88%" top="5vh" destroy-on-close>
+      <iframe v-if="previewType==='iframe'" :src="previewUrl" style="width:100%;height:80vh;border:0;background:#fff;border-radius:6px;"></iframe>
+      <img v-else-if="previewType==='img'" :src="previewUrl" style="max-width:100%;max-height:80vh;display:block;margin:auto;border-radius:6px;" />
+      <div v-else style="padding:24px;text-align:center;color:#909399;">当前文件不支持预览，请下载后查看。</div>
+    </el-dialog>
+
+    <!-- 分类对话框 -->
+    <el-dialog v-model="catDlg" :title="catMode==='create'?'新增分类':'编辑分类'" width="440px" destroy-on-close>
+      <el-form label-width="80px">
+        <el-form-item label="名称"><el-input v-model="catForm.name" maxlength="50" /></el-form-item>
+        <el-form-item label="描述"><el-input v-model="catForm.description" type="textarea" :rows="2" maxlength="200" /></el-form-item>
+        <el-form-item label="排序"><el-input-number v-model="catForm.sort_order" :min="0" :max="9999" controls-position="right" /></el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="catDlg=false">取消</el-button>
+        <el-button type="primary" @click="submitCat">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>`,
+  setup() {
+    const loading = ref(false);
+    const categories = ref([]);
+    const allFiles = ref([]);
+    const kw = ref('');
+    const currentCatId = ref('all');
+    const page = ref(1);
+    const pageSize = ref(10);
+    const selectedIds = ref([]);
+
+    const textDialog = ref(false); const textMode = ref('create'); const textForm = Vue.reactive({ id: null, original_name: '', content: '', category_id: null, tags: '', description: '' });
+    const catDlg = ref(false); const catMode = ref('create'); const catForm = Vue.reactive({ id: null, name: '', description: '', sort_order: 0 });
+    const viewTextDlg = ref(false); const viewFolderDlg = ref(false); const viewing = ref({}); const folderRows = ref([]);
+    const previewDlg = ref(false); const previewUrl = ref(''); const previewType = ref('img'); const previewName = ref('');
+    const folderRef = ref(null);
+    const migrating = ref(false); const migratePct = ref(0); const migrateReport = ref(null);
+    const exportingDB = ref(false);
+
+    /* --- 分类列表（带 全部+数量统计）--- */
+    const allCatsList = computed(() => {
+      const total = allFiles.value.length;
+      const base = [{ id: 'all', label: '全部资料', count: total }];
+      for (const c of categories.value) {
+        const cnt = allFiles.value.filter(f => String(f.category_id) === String(c.id)).length;
+        base.push({ id: c.id, label: c.name, count: cnt });
+      }
+      return base;
+    });
+    const catName = (id) => {
+      if (id == null) return '未分类';
+      const hit = categories.value.find(x => String(x.id) === String(id));
+      return hit ? hit.name : '未分类';
+    };
+
+    /* --- 筛选 + 分页 --- */
+    const filteredRows = computed(() => {
+      let arr = allFiles.value.slice();
+      if (String(currentCatId.value) !== 'all') arr = arr.filter(f => String(f.category_id) === String(currentCatId.value));
+      if (kw.value && kw.value.trim()) {
+        const k = kw.value.trim().toLowerCase();
+        arr = arr.filter(f => {
+          const a = (f.original_name || '').toLowerCase();
+          const b = (f.description || '').toLowerCase();
+          const c = (f.tags || '').toLowerCase();
+          const d = (f.content || '').toLowerCase();
+          let e = false;
+          if (f.is_folder && Array.isArray(f.folder_structure)) {
+            e = f.folder_structure.some(x => (String(x.relative_path || x.name || '')).toLowerCase().includes(k));
+          }
+          return a.includes(k) || b.includes(k) || c.includes(k) || d.includes(k) || e;
+        });
+      }
+      return arr.sort((x,y)=> (y.id||0)-(x.id||0));
+    });
+    const pagedRows = computed(() => {
+      const s = (page.value - 1) * pageSize.value;
+      return filteredRows.value.slice(s, s + pageSize.value);
+    });
+    const onSel = (rows) => { selectedIds.value = rows.map(r => r.id); };
+
+    /* --- 图标 --- */
+    const getIcon = (row) => {
+      if (row.is_text) return 'Document';
+      if (row.is_folder) return 'Folder';
+      const n = (row.original_name || '').toLowerCase();
+      if (/\.(png|jpe?g|gif|webp|svg|bmp)$/.test(n)) return 'Picture';
+      if (/\.(xlsx?|xls|csv)$/.test(n)) return 'Grid';
+      if (/\.(docx?|doc|rtf)$/.test(n)) return 'Document';
+      if (/\.(pptx?|ppt)$/.test(n)) return 'DataLine';
+      if (/\.(pdf)$/.test(n)) return 'Tickets';
+      if (/\.(zip|rar|7z|tar|gz)$/.test(n)) return 'Files';
+      if (/\.(mp4|avi|mov|mkv|flv)$/.test(n)) return 'VideoCamera';
+      if (/\.(mp3|wav|flac|aac)$/.test(n)) return 'Headset';
+      if (/\.(txt|md|log)$/.test(n)) return 'EditPen';
+      return 'Document';
+    };
+    const getIconColor = (row) => {
+      if (row.is_text) return '#409eff';
+      if (row.is_folder) return '#e6a23c';
+      return '#606266';
+    };
+    const canPreview = (row) => {
+      if (!row || !row.file_path) return false;
+      const n = (row.original_name || '').toLowerCase();
+      return /\.(png|jpe?g|gif|webp|svg|bmp|pdf|txt|md|log)$/.test(n);
+    };
+    const previewRow = (row) => {
+      previewName.value = row.original_name || '';
+      previewUrl.value = row.file_path || '';
+      const n = previewName.value.toLowerCase();
+      if (/\.(png|jpe?g|gif|webp|svg|bmp)$/.test(n)) previewType.value = 'img';
+      else previewType.value = 'iframe';
+      previewDlg.value = true;
+    };
+    const downloadRow = (row) => {
+      if (!row || !row.file_path) return ElementPlus.ElMessage.warning('该文件无内容，仅登记了元信息');
+      const a = document.createElement('a');
+      a.href = row.file_path;
+      a.download = row.original_name || 'file';
+      document.body.appendChild(a); a.click(); a.remove();
+    };
+    const viewText = (row) => { viewing.value = row; viewTextDlg.value = true; };
+    const viewFolder = (row) => {
+      viewing.value = row;
+      folderRows.value = (row.folder_structure || []).map(item => {
+        let blobUrl = null;
+        const blob = (item.base64) ? b64toBlob(item.base64) : null;
+        if (blob) blobUrl = URL.createObjectURL(blob);
+        return { relative_path: item.relative_path || item.name, name: item.name, size: item.size, blobUrl };
+      });
+      viewFolderDlg.value = true;
+    };
+
+    /* --- 新建文字 --- */
+    const openTextDialog = () => {
+      textMode.value = 'create';
+      Object.assign(textForm, { id: null, original_name: '', content: '', category_id: categories.value[0]?.id || null, tags: '', description: '' });
+      textDialog.value = true;
+    };
+    const submitText = async () => {
+      if (!textForm.original_name || !textForm.content) return ElementPlus.ElMessage.warning('标题和内容必填');
+      if (textMode.value === 'create') {
+        await dbAdd('files', {
+          is_text: true, is_folder: false, original_name: textForm.original_name, content: textForm.content,
+          category_id: textForm.category_id || null, tags: textForm.tags || '', description: textForm.description || '',
+          file_type: 'text/plain', file_size: new Blob([textForm.content]).size, download_count: 0, created_at: nowIso(), updated_at: nowIso()
+        });
+      } else {
+        const hit = allFiles.value.find(x => x.id === textForm.id);
+        if (hit) {
+          Object.assign(hit, { original_name: textForm.original_name, content: textForm.content, category_id: textForm.category_id, tags: textForm.tags, description: textForm.description, updated_at: nowIso() });
+          await dbPut('files', hit);
+        }
+      }
+      textDialog.value = false;
+      ElementPlus.ElMessage.success('保存成功');
+      loadAll();
+    };
+    const editRow = (row) => {
+      if (row.is_text) {
+        textMode.value = 'edit';
+        Object.assign(textForm, { id: row.id, original_name: row.original_name, content: row.content || '', category_id: row.category_id || null, tags: row.tags || '', description: row.description || '' });
+        textDialog.value = true;
+      } else {
+        ElementPlus.ElMessage.info('编辑元信息：文字/分类/描述 请直接在全栈系统中修改');
+      }
+    };
+    const delRow = async (row) => {
+      try {
+        await ElementPlus.ElMessageBox.confirm('确定删除此记录吗？', { type: 'warning' });
+        await dbDelete('files', row.id);
+        ElementPlus.ElMessage.success('删除成功');
+        loadAll();
+      } catch (e) {}
+    };
+    const batchDel = async () => {
+      if (!selectedIds.value.length) return;
+      try {
+        await ElementPlus.ElMessageBox.confirm(`确定删除选中的 ${selectedIds.value.length} 条记录吗？`, { type: 'warning' });
+        for (const id of selectedIds.value) await dbDelete('files', id);
+        ElementPlus.ElMessage.success(`删除 ${selectedIds.value.length} 条成功`);
+        loadAll();
+      } catch (e) {}
+    };
+
+    /* --- 分类 --- */
+    const openCatDialog = (row) => {
+      catMode.value = 'create';
+      Object.assign(catForm, { id: null, name: '', description: '', sort_order: 0 });
+      if (row) { catMode.value = 'edit'; Object.assign(catForm, row); }
+      catDlg.value = true;
+    };
+    const submitCat = async () => {
+      if (!catForm.name) return ElementPlus.ElMessage.warning('分类名必填');
+      if (catMode.value === 'create') {
+        await dbAdd('categories', { name: catForm.name, description: catForm.description || '', parent_id: 0, sort_order: catForm.sort_order || 0, created_at: nowIso() });
+      } else {
+        const hit = categories.value.find(c => c.id === catForm.id);
+        if (hit) { Object.assign(hit, { name: catForm.name, description: catForm.description, sort_order: catForm.sort_order }); await dbPut('categories', hit); }
+      }
+      catDlg.value = false;
+      ElementPlus.ElMessage.success('分类保存成功');
+      loadAll();
+    };
+
+    /* --- 上传文件 --- */
+    const handleFileSelect = async (file) => {
+      if (!file || !file.raw) return;
+      const f = file.raw;
+      if (f.size > MAX_UPLOAD_MB * MBV) {
+        return ElementPlus.ElMessage.warning(`单机版建议单文件 <=${MAX_UPLOAD_MB}MB 避免 IndexedDB 崩溃；大文件请先传到全栈系统（localhost:5173）`);
+      }
+      const b64 = await fileToBase64(f);
+      await dbAdd('files', {
+        is_text: false, is_folder: false, original_name: f.name, file_type: f.type || 'application/octet-stream',
+        file_size: f.size, file_path: b64, category_id: categories.value[0]?.id || null,
+        tags: '', description: '', download_count: 0, created_at: nowIso(), updated_at: nowIso()
+      });
+      ElementPlus.ElMessage.success('上传成功：' + f.name);
+      loadAll();
+    };
+
+    /* --- 上传文件夹 --- */
+    const triggerFolderInput = () => { folderRef.value && folderRef.value.click(); };
+    const handleFolderSelect = async (e) => {
+      const list = Array.from(e.target.files || []);
+      if (!list.length) return;
+      const totalMB = list.reduce((s,f) => s + f.size, 0) / MBV;
+      if (totalMB > MAX_FOLDER_TOTAL_MB) {
+        ElementPlus.ElMessage.warning(`文件夹总大小 ${totalMB.toFixed(1)}MB > ${MAX_FOLDER_TOTAL_MB}MB 上限。为防止浏览器崩溃，将仅登记元信息（文件名/路径/大小），不存文件内容。建议将大文件夹直接上传到全栈系统 localhost:5173`);
+      }
+      const onlyMeta = totalMB > MAX_FOLDER_TOTAL_MB;
+      const firstRelative = (list[0].webkitRelativePath || list[0].name).replace(/\\/g,'/');
+      const folderName = (firstRelative.split('/').filter(Boolean)[0]) || ('新文件夹_' + Date.now());
+      const totalSize = list.reduce((s,f)=>s+f.size,0);
+      const items = [];
+      for (const f of list) {
+        const rel = (f.webkitRelativePath || f.name).replace(/\\/g,'/');
+        const item = { relative_path: rel, name: f.name, size: f.size, type: f.type || 'application/octet-stream', base64: null };
+        if (!onlyMeta) { try { item.base64 = await fileToBase64(f); } catch (e) { item.base64 = null; } }
+        items.push(item);
+      }
+      await dbAdd('files', {
+        is_text: false, is_folder: true, original_name: folderName, file_type: 'application/x-folder',
+        file_size: totalSize, folder_file_count: list.length, folder_structure: items,
+        category_id: categories.value[0]?.id || null, tags: '',
+        description: onlyMeta ? `【仅元信息】总大小 ${totalMB.toFixed(1)}MB 超过 ${MAX_FOLDER_TOTAL_MB}MB，为防崩溃仅记录文件名/路径/大小。请在全栈系统（localhost:5173）中重新上传该文件夹以获得完整内容。` : `文件夹包，共 ${list.length} 个文件，总大小 ${formatSize(totalSize)}`,
+        download_count: 0, created_at: nowIso(), updated_at: nowIso()
+      });
+      e.target.value = '';
+      ElementPlus.ElMessage.success(`导入文件夹 ${folderName}（共 ${list.length} 个文件）`);
+      loadAll();
+    };
+
+    /* --- 初始化：如首次则写入默认 7 个分类（和用户之前的单机版保持一致）--- */
+    const ensureDefaults = async () => {
+      let cats = await dbGetAll('categories');
+      if (!cats || !cats.length) {
+        const defaults = [
+          { name: '文字笔记', sort_order: 1 },
+          { name: '宽带类', sort_order: 2 },
+          { name: '系统账号类', sort_order: 3 },
+          { name: '终端物料类', sort_order: 4 },
+          { name: '配置操作类', sort_order: 5 },
+          { name: '专线类', sort_order: 6 },
+          { name: '杂物间', sort_order: 7 }
+        ];
+        for (const c of defaults) await dbAdd('categories', { ...c, description: '', parent_id: 0, created_at: nowIso() });
+      }
+    };
+
+    const loadAll = async () => {
+      loading.value = true;
+      try {
+        categories.value = (await dbGetAll('categories')).sort((a,b)=>(a.sort_order||0)-(b.sort_order||0));
+        allFiles.value = await dbGetAll('files');
+      } catch (e) {
+        ElementPlus.ElMessage.error('IndexedDB 读取失败：' + String(e.message || e));
+      } finally {
+        loading.value = false;
+      }
+    };
+
+    const exportDB = async () => {
+      if (exportingDB.value) return;
+      exportingDB.value = true;
+      try {
+        const BIG_FILE_MB = 10;
+        const BIG_FOLDER_MB = 200;
+        const cats = await dbGetAll('categories');
+        const rawFiles = await dbGetAll('files');
+        const strippedBig = [];
+        const files = rawFiles.map((f, idx) => {
+          const out = Object.assign({}, f);
+          const sizeMB = (Number(out.file_size) || 0) / 1024 / 1024;
+          if (out.is_folder) {
+            if (sizeMB > BIG_FOLDER_MB) {
+              if (Array.isArray(out.folder_structure)) {
+                out.folder_structure = out.folder_structure.map((s) => Object.assign({}, s, { base64: '' }));
+              }
+              strippedBig.push({ idx: idx + 1, name: out.original_name, type: 'FOLDER', sizeMB: sizeMB.toFixed(1) });
+            }
+          } else if (!out.is_text) {
+            if (sizeMB > BIG_FILE_MB) {
+              out.file_path = '';
+              if (!out.description) out.description = '';
+              out.description = (out.description || '') + '\n【迁移说明】仅元信息占位（原文件 ' + sizeMB.toFixed(1) + 'MB 过大，跳过 base64 导出），建议手动重传获取真实内容。';
+              strippedBig.push({ idx: idx + 1, name: out.original_name, type: 'FILE', sizeMB: sizeMB.toFixed(1) });
+            }
+          }
+          return out;
+        });
+        const payload = JSON.stringify({ categories: cats, files, exportedAt: new Date().toISOString(), version: 1, db: DB_NAME, dbv: DB_VER, stripped: strippedBig });
+        const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'standalone-indexeddb-export-' + new Date().toISOString().slice(0,10) + '.json';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(a.href); } catch (_) {} }, 3000);
+        const tip = `已导出 ${cats.length} 个分类 / ${files.length} 条资料（JSON=${(blob.size/1024).toFixed(1)}KB，已自动剥离大文件 base64 ${strippedBig.length} 条）。`
+          + `\n请把下载的 JSON 保存为：D:\\A数据资料整理\\scripts\\data.json，然后后台脚本会自动完成迁移。`;
+        ElementPlus.ElMessage({ type: 'success', message: tip, showClose: true, duration: 8000 });
+      } catch (e) {
+        ElementPlus.ElMessage.error('导出失败：' + String(e.message || e));
+      } finally {
+        exportingDB.value = false;
+      }
+    };
+
+    /* ============= 迁移：浏览器 IndexedDB → 新全栈系统 localhost:3000 ============= */
+    const API_BASE = 'http://localhost:3000';
+    const fetchWithRetry = async (url, init, opt) => {
+      const { timeoutMs = 600000, retries = 2, retryDelayMs = 1500 } = opt || {};
+      let lastErr = null;
+      for (let i = 0; i <= retries; i++) {
+        let controller = null;
+        try {
+          const initObj = Object.assign({}, init || {});
+          const headers = Object.assign({}, (init && init.headers) || {});
+          initObj.headers = headers;
+          let timer = null;
+          if (window.AbortController) {
+            controller = new AbortController();
+            initObj.signal = controller.signal;
+            timer = setTimeout(() => { try { controller.abort(); } catch (e) {} }, timeoutMs);
+          }
+          let resp;
+          try { resp = await fetch(url, initObj); } finally { if (timer) clearTimeout(timer); }
+          if (!resp.ok) {
+            let msg = resp.statusText || ('HTTP ' + resp.status);
+            try { const j = await resp.json(); if (j && j.message) msg = j.message; } catch (e) {}
+            throw new Error(msg);
+          }
+          return resp;
+        } catch (err) {
+          lastErr = err;
+          if (i < retries) { await new Promise(r => setTimeout(r, retryDelayMs + i * 500)); continue; }
+        }
+      }
+      throw lastErr || new Error('请求失败');
+    };
+
+    const startMigrate = async () => {
+      if (migrating.value) return;
+      if (!allFiles.value.length) return ElementPlus.ElMessage.warning('当前没有可迁移的资料');
+      migrating.value = true; migratePct.value = 0; migrateReport.value = null;
+      const t0 = Date.now();
+      let ok = 0, skippedBig = 0, fail = 0;
+      const failedItems = [];
+      let token = '';
+      try {
+        /* 1. 登录拿 token */
+        ElementPlus.ElMessage.info('迁移 1/4：登录新系统 admin/admin123 ...');
+        const loginRes = await fetchWithRetry(`${API_BASE}/api/auth/login`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'admin', password: 'admin123' })
+        }, { timeoutMs: 30000, retries: 1 });
+        const loginData = await loginRes.json().catch(() => ({}));
+        if (!loginData.token) { ElementPlus.ElMessage.error('登录失败'); throw new Error('登录失败'); }
+        token = loginData.token;
+        const auth = () => ({ Authorization: 'Bearer ' + token });
+
+        /* 2. 同步分类 */
+        ElementPlus.ElMessage.info('迁移 2/4：同步分类 ...');
+        const targetRes = await fetchWithRetry(`${API_BASE}/api/files/categories`, { headers: auth() }, { timeoutMs: 20000 });
+        const targetJson = await targetRes.json().catch(() => ({}));
+        const targetCats = (targetJson && Array.isArray(targetJson.categories)) ? targetJson.categories : [];
+        const findByName = (n) => targetCats.find(c => c && String(c.name).trim() === String(n || '').trim());
+        const catMap = {};
+        for (const oldCat of categories.value) {
+          let hit = findByName(oldCat.name);
+          let newId = hit ? hit.id : null;
+          if (!newId) {
+            try {
+              const r = await fetchWithRetry(`${API_BASE}/api/files/categories`, {
+                method: 'POST', headers: { ...auth(), 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: oldCat.name || '未命名分类', description: oldCat.description || '', sort_order: oldCat.sort_order || 0 })
+              }, { timeoutMs: 20000 });
+              const jr = await r.json().catch(()=>({}));
+              if (jr && jr.id) { newId = jr.id; targetCats.push({ id: newId, name: oldCat.name }); }
+            } catch (e) { /* ignore */ }
+          }
+          if (newId) catMap[oldCat.id] = newId;
+        }
+
+        /* 3. 逐条迁移 */
+        const total = allFiles.value.length;
+        ElementPlus.ElMessage.info(`迁移 3/4：开始迁移 ${total} 条资料（单文件 > ${BIG_FILE_MB}MB / 文件夹 > ${BIG_FOLDER_MB}MB 将默认跳过，建议手动重传最稳）...`);
+        for (let i = 0; i < total; i++) {
+          const row = allFiles.value[i];
+          migratePct.value = Math.min(99, Math.round((i / Math.max(total, 1)) * 100));
+          const newCatId = (row.category_id && catMap[row.category_id]) ? catMap[row.category_id] : null;
+          const fileMB = (row.file_size || 0) / MBV;
+          let isBig = false, bigReason = '';
+          if (row.is_folder && (row.file_size || 0) / MBV > BIG_FOLDER_MB) { isBig = true; bigReason = `文件夹包 ${fileMB.toFixed(0)}MB > 上限 ${BIG_FOLDER_MB}MB`; }
+          if (!row.is_text && !row.is_folder && (row.file_size || 0) / MBV > BIG_FILE_MB) { isBig = true; bigReason = `单文件 ${fileMB.toFixed(1)}MB > 上限 ${BIG_FILE_MB}MB`; }
+          if (isBig) {
+            /* 对大文件：迁元信息占位 0B 文件，保持分类/描述/名称一致 */
+            skippedBig++;
+            try {
+              const fd = new FormData();
+              if (row.is_folder) {
+                const list = row.folder_structure || [];
+                if (!list.length) { fd.append('folder_name', row.original_name || '文件夹'); }
+                for (let k = 0; k < Math.min(list.length, 1); k++) { /* 仅加一个占位文件，避免耗时 */
+                  const placeholder = new File([new Uint8Array(0)], list[k].name || 'placeholder.txt', { type: list[k].type || 'application/octet-stream' });
+                  fd.append('files', placeholder);
+                }
+                fd.append('folder_name', row.original_name || ('文件夹_' + row.id));
+                if (newCatId) fd.append('category_id', String(newCatId));
+                fd.append('description', (row.description || '') + '\n\n【迁移说明】' + bigReason + '，为避免迁移超时，仅迁了元信息占位（0 字节）。请直接在全栈系统里重新上传原文件夹即可获得完整内容。');
+                const r = await fetchWithRetry(`${API_BASE}/api/files/upload-folder`, { method: 'POST', headers: auth(), body: fd }, { timeoutMs: 180000, retries: 0 });
+                if (r.ok) ok++; else throw new Error(r.statusText);
+              } else {
+                const placeholder = new File([new Uint8Array(0)], row.original_name || 'file', { type: row.file_type || 'application/octet-stream' });
+                fd.append('files', placeholder);
+                if (newCatId) fd.append('category_id', String(newCatId));
+                if (row.tags) fd.append('tags', String(row.tags));
+                fd.append('description', (row.description || '') + '\n\n【迁移说明】' + bigReason + '，为避免迁移超时仅创建了元信息占位（0 字节）。请直接在全栈系统里重新上传原文件以获得完整内容。');
+                const r = await fetchWithRetry(`${API_BASE}/api/files/upload`, { method: 'POST', headers: auth(), body: fd }, { timeoutMs: 180000, retries: 0 });
+                if (r.ok) ok++; else throw new Error(r.statusText);
+              }
+            } catch (e) {
+              fail++;
+              failedItems.push({ name: row.original_name || ('id=' + row.id), err: String(e.message || e) });
+            }
+            continue;
+          }
+          /* 非大文件：真实迁移内容 */
+          let successRow = false;
+          try {
+            if (row.is_text) {
+              const payload = {
+                title: row.original_name || ('文字记录_' + row.id),
+                content: row.content || '',
+                category_id: newCatId,
+                description: row.description || '',
+                tags: row.tags || ''
+              };
+              const r = await fetchWithRetry(`${API_BASE}/api/files/text`, {
+                method: 'POST', headers: { ...auth(), 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+              }, { timeoutMs: 30000 });
+              if (r.ok) successRow = true;
+              else { const j = await r.json().catch(()=>({})); throw new Error(j.message || r.statusText); }
+            } else if (row.is_folder) {
+              const list = Array.isArray(row.folder_structure) ? row.folder_structure : [];
+              const fd = new FormData();
+              const rels = [];
+              for (let k = 0; k < list.length; k++) {
+                const item = list[k];
+                const rel = (item.relative_path || item.name || ('f_' + k)).replace(/\\/g,'/');
+                rels.push(rel);
+                const blob = (item.base64) ? b64toBlob(item.base64) : null;
+                const nameOnly = rel.split('/').filter(Boolean).pop() || 'file';
+                const file = blob
+                  ? new File([blob], nameOnly, { type: item.type || 'application/octet-stream' })
+                  : new File([new Uint8Array(0)], nameOnly, { type: item.type || 'application/octet-stream' });
+                fd.append('files', file);
+              }
+              fd.append('folder_name', row.original_name || ('文件夹_' + row.id));
+              if (newCatId) fd.append('category_id', String(newCatId));
+              if (row.description) fd.append('description', row.description);
+              fd.append('metadata', JSON.stringify(rels));
+              const r = await fetchWithRetry(`${API_BASE}/api/files/upload-folder`, { method: 'POST', headers: auth(), body: fd }, { timeoutMs: 300000 });
+              if (r.ok) successRow = true;
+              else { const j = await r.json().catch(()=>({})); throw new Error(j.message || r.statusText); }
+            } else {
+              const blob = (row.file_path && typeof row.file_path === 'string' && row.file_path.startsWith('data:')) ? b64toBlob(row.file_path) : null;
+              const name = row.original_name || 'file';
+              const fd = new FormData();
+              if (blob) {
+                fd.append('files', new File([blob], name, { type: row.file_type || 'application/octet-stream' }));
+              } else {
+                fd.append('files', new File([new Uint8Array(0)], name, { type: row.file_type || 'application/octet-stream' }));
+              }
+              if (newCatId) fd.append('category_id', String(newCatId));
+              if (row.tags) fd.append('tags', String(row.tags));
+              if (row.description) fd.append('description', row.description);
+              const r = await fetchWithRetry(`${API_BASE}/api/files/upload`, { method: 'POST', headers: auth(), body: fd }, { timeoutMs: 300000 });
+              if (r.ok) successRow = true;
+              else { const j = await r.json().catch(()=>({})); throw new Error(j.message || r.statusText); }
+            }
+          } catch (e) {
+            fail++;
+            failedItems.push({ name: row.original_name || ('id=' + row.id), err: String(e.message || e) });
+            continue;
+          }
+          if (successRow) ok++;
+        }
+        migratePct.value = 100;
+        const cost = Math.max(1, Math.round((Date.now() - t0) / 1000));
+        migrateReport.value = { ok, skippedBig, fail, cost };
+        let tip = `迁移完成：成功 ${ok} 条`;
+        const tips = [];
+        if (skippedBig) tips.push(`大文件/文件夹占位 ${skippedBig} 条（建议手动重传获得完整内容）`);
+        if (fail) tips.push(`失败 ${fail} 条`);
+        if (tips.length) tip += '（' + tips.join('；') + '）';
+        tip += `，用时 ${cost}s。\n\n请在浏览器打开 http://localhost:5173 或 http://localhost:5174 查看迁移后的文件。`;
+        if (fail > 0) {
+          const detail = failedItems.slice(0, 15).map(x => `- ${x.name}：${x.err}`).join('\n');
+          ElementPlus.ElMessageBox.alert(tip + '\n\n失败详情（前15条）：\n' + detail, '迁移完成（部分失败）', { type: 'warning' }).catch(()=>{});
+        } else {
+          ElementPlus.ElMessage.success(tip);
+        }
+      } catch (e) {
+        ElementPlus.ElMessage.error('迁移失败：' + String(e.message || e));
+      } finally {
+        migrating.value = false;
+      }
+    };
+
+    onMounted(async () => {
+      await ensureDefaults();
+      await loadAll();
+    });
+
+    return {
+      loading, categories, allCatsList, allFiles, kw, currentCatId, page, pageSize,
+      filteredRows, pagedRows, onSel, selectedIds, catName, formatSize,
+      getIcon, getIconColor, canPreview, previewRow, previewDlg, previewUrl, previewType, previewName,
+      textDialog, textMode, textForm, openTextDialog, submitText, editRow, delRow, batchDel,
+      viewTextDlg, viewing, viewText, viewFolderDlg, folderRows, viewFolder, downloadRow,
+      catDlg, catMode, catForm, openCatDialog, submitCat,
+      handleFileSelect, triggerFolderInput, folderRef, handleFolderSelect,
+      exportingDB, exportDB,
+      migrating, migratePct, migrateReport, startMigrate
+    };
+  }
+});
+
+/* =========================
+   6. 其他 Stub 页
+   ========================= */
+['LedgerPage','UsersPage','LogsPage','HomePage'].forEach(nm => {
+  app.component(nm, {
+    template: `<div class="page"><div class="page-header"><h2>${nm==='HomePage'?'首页':nm==='LedgerPage'?'台账记录管理':nm==='UsersPage'?'用户权限管理':'操作日志'}</h2></div>
+      <div class="stub">${nm==='HomePage'?'首页数据概览（单机版简化）':'单机版此处功能简化，完整功能请使用全栈系统 localhost:5173'}</div>
+    </div>`
+  });
+});
+
+/* =========================
+   7. 全局挂载
+   ========================= */
+app.component('AppShell', {
+  template: `
+  <div v-if="!logged"><LoginPage :model-value="{username:'admin',password:'admin123'}" @submit="onLogin" /></div>
+  <div v-else class="layout">
+    <div class="sidebar">
+      <div class="brand">📚 资料管理系统</div>
+      <div class="menu">
+        <div class="menu-item" :class="{active: route==='home'}" @click="route='home'">
+          <el-icon class="ic"><HomeFilled /></el-icon><span>首页</span>
+        </div>
+        <div class="menu-item" :class="{active: route==='files'}" @click="route='files'">
+          <el-icon class="ic"><Folder /></el-icon><span>文件资料管理</span>
+        </div>
+        <div class="menu-item" :class="{active: route==='ledger'}" @click="route='ledger'">
+          <el-icon class="ic"><Notebook /></el-icon><span>台账记录管理</span>
+        </div>
+        <div class="menu-item" :class="{active: route==='users'}" @click="route='users'">
+          <el-icon class="ic"><UserFilled /></el-icon><span>用户权限管理</span>
+        </div>
+        <div class="menu-item" :class="{active: route==='logs'}" @click="route='logs'">
+          <el-icon class="ic"><Tickets /></el-icon><span>操作日志</span>
+        </div>
+      </div>
+    </div>
+    <div class="main">
+      <div class="topbar">
+        <div class="crumbs">{{ crumbs }}</div>
+        <div class="userinfo">
+          <el-tag type="info" effect="plain">单机版（IndexedDB）</el-tag>
+          <el-avatar style="background:#409eff;">{{ (username||'U').charAt(0).toUpperCase() }}</el-avatar>
+          <el-dropdown>
+            <span style="cursor:pointer">{{ username }} <el-icon><ArrowDown /></el-icon></span>
+            <template #dropdown>
+              <el-dropdown-menu><el-dropdown-item @click="onLogout">退出登录</el-dropdown-item></el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
+      </div>
+      <keep-alive>
+        <component :is="pageName" :key="route" />
+      </keep-alive>
+    </div>
+  </div>
+  `,
+  setup() {
+    const logged = Vue.inject('logged');
+    const username = Vue.inject('username');
+    const route = Vue.inject('route');
+    const crumbs = Vue.inject('crumbs');
+    const onLogin = () => { Vue.provide; document.dispatchEvent(new CustomEvent('do-login')); };
+    return {
+      logged, username, route, crumbs, onLogin,
+      onLogout: () => { document.dispatchEvent(new CustomEvent('do-logout')); },
+      pageName: Vue.computed(() => {
+        const m = { home:'HomePage', files:'FilesPage', ledger:'LedgerPage', users:'UsersPage', logs:'LogsPage' };
+        return m[route.value] || 'HomePage';
+      })
+    };
+  }
+});
+
+const mountTimer = setInterval(function(){
+  if (!document.getElementById('app')) return;
+  clearInterval(mountTimer);
+  try { app.mount('#app'); }
+  catch (e) {
+    console.error('[mount] fail:', e && e.message);
+    document.body.innerHTML = '<pre style="padding:18px;font-size:14px;color:#c00;">启动失败: ' + String(e && e.stack || e) + '</pre>';
+  }
+}, 50);
+</script>
+</body>
+</html>

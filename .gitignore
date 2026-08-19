@@ -1,0 +1,15 @@
+node_modules/
+client/node_modules/
+client/dist/
+server/uploads/
+server/database/*.db
+server/database/*.db.tmp
+*.log
+.DS_Store
+.env
+client/.env
+client/.env.*
+!client/.env.example
+.vite-timestamp-*
+*.msi
+scripts/data.json
